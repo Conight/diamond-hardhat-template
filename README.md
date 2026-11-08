@@ -8,8 +8,8 @@ Credit for the core contracts and architecture belongs to **Perfect Abstractions
 
 ## Requirements
 
-- Node.js **26.12.1+** (`.node-version` pins the tested version)
-- pnpm **12.15.0**
+- Node.js **26.13.0+** (LTS; `.node-version` pins the tested version)
+- pnpm **12.18.0**
 - Solidity 0.8.38 is downloaded by Hardhat. Both compiler profiles use the optimizer, viaIR, and the Prague EVM target, matching the upstream EVM requirement.
 
 ```bash
