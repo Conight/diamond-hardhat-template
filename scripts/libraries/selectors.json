@@ -144,12 +144,6 @@
       "ERC20MetadataFacet"
     ]
   },
-  "0x33c90bd0": {
-    "signature": "migrate((address))",
-    "contracts": [
-      "CustomNFTMigrationFacet"
-    ]
-  },
   "0x3644e515": {
     "signature": "DOMAIN_SEPARATOR()",
     "contracts": [
@@ -315,6 +309,12 @@
     "signature": "owner()",
     "contracts": [
       "OwnerDataFacet"
+    ]
+  },
+  "0x8fd3ab80": {
+    "signature": "migrate()",
+    "contracts": [
+      "CustomNFTMigrationFacet"
     ]
   },
   "0x91d14854": {

@@ -4,8 +4,7 @@ import {
   encodeFunctionData,
   parseAbi,
   toFunctionSelector,
-  zeroAddress,
-  zeroHash,
+  keccak256,
   type Account,
   type Address,
   type Chain,
@@ -14,16 +13,10 @@ import {
   type Transport,
   type WalletClient,
 } from "viem";
-import { computeBytecodeHash } from "./deployment.js";
+import { upgradeCall, type UpgradeActions } from "./governance.js";
 import { facetAbi, selectorSignature, unpackSelectors } from "./selectors.js";
-import type {
-  DeploymentFacet,
-  DeploymentFunction,
-  FacetArtifact,
-  FacetReplacement,
-  MigrationConfig,
-  OnChainFacet,
-} from "./types.js";
+import type { DeploymentFacet, DeploymentFunction } from "./records.js";
+import type { FacetArtifact, MigrationConfig, OnChainFacet } from "./types.js";
 
 export type DeploymentWallet = WalletClient<Transport, Chain, Account>;
 const migrationAbi = parseAbi([
@@ -73,7 +66,7 @@ export async function deployFacets(
       blockHash: receipt.blockHash,
       transactionHash: hash,
       transactionIndex: receipt.transactionIndex,
-      bytecodeHash: computeBytecodeHash(code),
+      bytecodeHash: keccak256(code),
       from: receipt.from,
     };
   }
@@ -100,11 +93,10 @@ export async function validateDiamondArtifact(diamondName: string) {
 export async function deployDiamondContract(
   publicClient: PublicClient,
   walletClient: DeploymentWallet,
-  diamondName: string,
+  artifact: Awaited<ReturnType<typeof validateDiamondArtifact>>,
   facets: readonly Address[],
   owner: Address,
 ) {
-  const artifact = await validateDiamondArtifact(diamondName);
   const hash = await walletClient.deployContract({
     abi: artifact.abi,
     bytecode: artifact.bytecode as Hex,
@@ -121,45 +113,30 @@ export async function readOnChainFacets(
   diamond: Address,
 ): Promise<readonly OnChainFacet[]> {
   const artifact = await artifacts.readArtifact("DiamondInspectFacet");
-  return (await publicClient.readContract({
+  return publicClient.readContract({
     address: diamond,
     abi: artifact.abi,
     functionName: "facets",
-  })) as readonly OnChainFacet[];
+  });
 }
 
 export async function executeDiamondUpgrade(
   publicClient: PublicClient,
   walletClient: DeploymentWallet,
   diamondAddress: Address,
-  addFacets: readonly Address[],
-  replaceFacets: readonly FacetReplacement[],
-  removeFacets: readonly Address[],
-  delegate: Address = zeroAddress,
-  delegateCalldata: Hex = "0x",
-  tag: Hex = zeroHash,
+  actions: UpgradeActions,
 ) {
-  const artifact = await artifacts.readArtifact("DiamondUpgradeFacet");
+  const { abi } = await artifacts.readArtifact("DiamondUpgradeFacet");
   const { request } = await publicClient.simulateContract({
     account: walletClient.account,
     address: diamondAddress,
-    abi: artifact.abi,
-    functionName: "upgradeDiamond",
-    args: [
-      addFacets,
-      replaceFacets,
-      removeFacets,
-      delegate,
-      delegateCalldata,
-      tag,
-      "0x",
-    ],
+    ...upgradeCall(abi, actions),
   });
   const hash = await walletClient.writeContract(request);
   const receipt = await publicClient.waitForTransactionReceipt({ hash });
   if (receipt.status !== "success")
     throw new Error(`Diamond upgrade reverted: ${hash}`);
-  return { ...receipt, migrationExecuted: delegate !== zeroAddress };
+  return receipt;
 }
 
 /** Check the NEW migration's ID against diamond storage, including migration-only upgrades. */
@@ -206,7 +183,7 @@ export async function prepareMigration(
     calldata: encodeFunctionData({
       abi: facet.abi,
       functionName: "migrate",
-      args: [migration.args],
+      args: migration.args,
     }),
   };
 }

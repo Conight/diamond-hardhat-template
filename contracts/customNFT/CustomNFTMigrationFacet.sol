@@ -11,9 +11,6 @@ contract CustomNFTMigrationFacet {
     struct MigrationStorage {
         mapping(bytes32 id => bool completed) completed;
     }
-    struct MigrationParams {
-        address mintTo;
-    }
     error MigrationAlreadyExecuted(bytes32 id);
     event MigrationExecuted(bytes32 indexed id, address indexed executor);
 
@@ -32,7 +29,7 @@ contract CustomNFTMigrationFacet {
         return getMigrationStorage().completed[id];
     }
 
-    function migrate(MigrationParams calldata /* params */) external {
+    function migrate() external {
         OwnerDataMod.requireOwner();
         MigrationStorage storage s = getMigrationStorage();
         if (s.completed[CURRENT_MIGRATION_ID]) {

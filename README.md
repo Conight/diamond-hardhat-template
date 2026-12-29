@@ -14,11 +14,13 @@ Credit for the core contracts and architecture belongs to **Perfect Abstractions
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm compile
+pnpm build
 pnpm test
 pnpm typecheck
 pnpm lint
 ```
+
+Run `pnpm build` before type checking a fresh checkout. Hardhat generates the typed contract ABIs used by the orchestrator and tests. Use `pnpm exec hardhat build --build-profile production` for the production profile.
 
 ## Local deployment
 
@@ -36,18 +38,18 @@ pnpm hardhat customNFT --deploy --network localhost
 
 The task executes each facet's `exportSelectors()` through a read-only `eth_call`, checks the plan, and asks for confirmation **before sending transactions**. It then deploys the facets and diamond, runs the configured migration, and saves `deployment/localhost/CustomNFTDiamond.json`.
 
-`LOCALHOST_RPC_URL` can override the local endpoint. For other chains, configure the network and wallet in `hardhat.config.ts` and the facet/migration configuration in `config/customNFT.ts`.
+`LOCALHOST_RPC_URL` can override the local endpoint. For other chains, configure the network and wallet in `hardhat.config.ts`. The example in `config/customNFT.ts` defines the same facets and migration for every network and has no default recipient address.
 
 Use a persistent network for deployments you intend to upgrade. The in-process `hardhatMainnet` and `hardhatOp` networks are fresh on each command. If you restart a local node, remove its obsolete deployment record before deploying again.
 
-Preview either operation with `--plan`. Planning checks selectors, the constructor interface, routing, bytecode differences, and pending migrations without sending transactions or writing deployment records. It does not simulate application behavior or the full migration against the proposed facet set. Use `--yes` for an explicitly approved noninteractive execution. `--plan` and `--yes` are mutually exclusive.
+Preview either operation with `--plan`. Planning requires only a public RPC client. It checks selectors, the constructor interface, routing, bytecode differences, and pending migrations without sending transactions or writing deployment records. It does not simulate application behavior or the full migration against the proposed facet set. Use `--yes` for an explicitly approved noninteractive execution. `--plan` and `--yes` are mutually exclusive.
 
 ```bash
 pnpm hardhat customNFT --deploy --plan --network localhost
 pnpm hardhat customNFT --upgrade --plan --network localhost
 ```
 
-Projects can register their own CLI tasks with `diamondTask` from `tasks/definition.ts` and `createDiamondTask` from `tasks/common.ts`; both helpers are independent of the example NFT.
+Register a project with `diamondTask(name, description, config)` from `tasks/diamond.ts`. Hardhat infers the argument types from the task flags. Scripts can pass `{ mode: "plan" }` or `{ mode: "execute", confirm }` to either operation. The upgrade API also accepts `{ mode: "prepare", onPrepared, confirm }`. Omitting `confirm` enables the interactive prompt for transactions.
 
 ## Facet-based upgrades
 
@@ -82,8 +84,10 @@ For a renamed facet, declare its predecessor explicitly:
 
 ```ts
 return {
-  name: "CustomNFTDiamond",
-  facets: [, /* standard facets */ "CustomNFTFacetV2"],
+  ...customNFTConfig,
+  facets: customNFTConfig.facets.map((name) =>
+    name === "CustomNFTFacet" ? "CustomNFTFacetV2" : name,
+  ),
   replacements: { CustomNFTFacetV2: "CustomNFTFacet" },
 };
 ```
@@ -112,17 +116,17 @@ The NFT example includes the inspect and upgrade facets, separate Owner Data/Tra
 
 - `migrationId()`: a unique `bytes32` ID for this version.
 - `isMigrationCompleted(bytes32)`: reads the diamond's completion mapping.
-- `migrate(params)`: verifies the diamond owner and records completion after initialization.
+- `migrate()` verifies the diamond owner and records completion after initialization.
 
-Change the ID for every new migration and add your initialization logic to `migrate`. The example parameter `mintTo` is a placeholder and the default migration does not mint tokens.
+Give each migration a unique ID and put its initialization logic in `migrate`. Supply `migration.args` as a positional array matching the ABI. The example uses `args: []`. The `MigrationV2Facet` test fixture takes one struct and uses `args: [{ mintTo: recipient }]`.
 
 The orchestrator reads the **new facet's ID**, checks it against diamond storage, and delegates directly to the selected migration facet. It supports migration-only upgrades and skips completed migrations. Facet changes and migration execute atomically in the same upgrade transaction.
 
 Initial deployment and its migration are separate transactions. The diamond address is saved before migration execution, so a failed initial migration can be retried with `--upgrade`. The migration facet is mounted automatically, and its public `migrate` entry point is owner-protected.
 
-## Storage compatibility
+## Storage checks
 
-A fresh deployment saves a storage baseline from the compiler AST in its deployment record. The orchestrator checks it before confirmation or facet deployment, including for `--plan` and `--prepare`. An upgrade stops if the baseline is missing. For an existing deployment, verify the original build and its layout before recording a baseline. Never derive it from a candidate upgrade.
+A fresh deployment saves a storage baseline from the compiler AST in its deployment record. The orchestrator checks it before confirmation or facet deployment, including for `--plan` and `--prepare`. A missing, empty or malformed baseline stops the operation before RPC access. The checker reads each selected artifact’s `buildInfoId` and `inputSourceName` to locate the exact compiler output.
 
 The check covers the selected facets and their transitive Solidity imports. Root structs ending in `Storage` can append fields. Existing fields, nested structs, enums and recognized slot bindings must stay compatible. For the Compose pattern of assigning a constant to a local variable and then setting a returned pointer's `.slot`, the checker also compares layouts by slot across renamed facets. It recognizes literal 32-byte slots and hashes of string literals. Removing a facet retains its baseline because its state remains in the Diamond.
 
@@ -163,7 +167,7 @@ The selector index is rebuilt from actual facet exports using a simulated local 
 
 Wagmi uses each deployment record's chain ID, current facet list, and exported selectors. It excludes discovery functions and unexported helpers, includes the new events, and preserves tuple overloads. Multiple chains contribute to the generated combined ABI; callers should use functions supported by their target deployment.
 
-Deployment records use version **3** with `standard: "ERC-8153"`, chain ID, active facets, exported functions, storage baseline, transaction details, and upgrade history. Earlier formats and ERC-8109 deployments are not supported. Old development snapshots have been removed.
+The orchestrator and Wagmi share the [deployment schema](scripts/libraries/records.ts). Every record requires `standard: "ERC-8153"`, the chain ID, diamond and owner addresses, block details, active facets, exported functions, a storage baseline, and upgrade history. Function signatures must match their routed selectors. The same rules apply to both records in a governance proposal. Upgrade timestamps come from the execution block.
 
 ## Project layout
 

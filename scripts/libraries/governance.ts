@@ -1,7 +1,7 @@
+import type { ArtifactMap } from "hardhat/types/artifacts";
 import {
   encodeFunctionData,
   keccak256,
-  parseAbi,
   parseEventLogs,
   toHex,
   zeroAddress,
@@ -14,16 +14,9 @@ import type {
   DiamondDeployment,
   FacetReplacement,
   PreparedUpgrade,
-} from "./types.js";
+} from "./records.js";
 
-export const upgradeAbi = parseAbi([
-  "function upgradeDiamond(address[],(address oldFacet,address newFacet)[],address[],address,bytes,bytes32,bytes)",
-  "event FacetAdded(address indexed facet)",
-  "event FacetReplaced(address indexed oldFacet,address indexed newFacet)",
-  "event FacetRemoved(address indexed facet)",
-  "event DiamondDelegateCall(address indexed delegate,bytes data)",
-  "event DiamondMetadata(bytes32 indexed tag,bytes data)",
-]);
+type UpgradeAbi = ArtifactMap["DiamondUpgradeFacet"]["abi"];
 
 export interface UpgradeActions {
   added: Address[];
@@ -33,31 +26,36 @@ export interface UpgradeActions {
   calldata: Hex;
 }
 
+export function upgradeCall(
+  abi: UpgradeAbi,
+  actions: UpgradeActions,
+  tag: Hex = zeroHash,
+) {
+  const { added, replaced, removed, delegate, calldata } = actions;
+  return {
+    abi,
+    functionName: "upgradeDiamond",
+    args: [added, replaced, removed, delegate, calldata, tag, "0x"],
+  } as const;
+}
+
 // Commit both records (including the storage baseline) and the canonical call
 // to the metadata tag. The approval and execution may be separate transactions.
 export function preparedCall(
+  abi: UpgradeAbi,
   expected: DiamondDeployment,
   proposed: DiamondDeployment,
   actions: UpgradeActions,
 ) {
-  const { added, replaced, removed, delegate, calldata } = actions;
-  const args = [added, replaced, removed, delegate, calldata] as const;
-  const unsigned = encodeFunctionData({
-    abi: upgradeAbi,
-    functionName: "upgradeDiamond",
-    args: [...args, zeroHash, "0x"],
-  });
+  const unsigned = encodeFunctionData(upgradeCall(abi, actions));
   const tag = keccak256(toHex(JSON.stringify([expected, proposed, unsigned])));
-  return {
-    abi: upgradeAbi,
-    functionName: "upgradeDiamond",
-    args: [...args, tag, "0x"],
-  } as const;
+  return upgradeCall(abi, actions, tag);
 }
 
 // A multisig receipt's outer call is to the owner contract. Reconstruct the
 // inner upgrade from the events emitted at the Diamond, including the migration.
 export function verifyExecution(
+  abi: UpgradeAbi,
   proposal: PreparedUpgrade,
   receipt: TransactionReceipt,
 ): UpgradeActions {
@@ -71,7 +69,7 @@ export function verifyExecution(
     calldata: "0x",
   };
   const events = parseEventLogs({
-    abi: upgradeAbi,
+    abi,
     logs: receipt.logs.filter(
       (log) => log.address.toLowerCase() === proposal.target.toLowerCase(),
     ),
@@ -80,28 +78,31 @@ export function verifyExecution(
   for (const event of events) {
     switch (event.eventName) {
       case "FacetAdded":
-        actions.added.push(event.args.facet);
+        actions.added.push(event.args._facet);
         break;
       case "FacetReplaced":
-        actions.replaced.push(event.args);
+        actions.replaced.push({
+          oldFacet: event.args._oldFacet,
+          newFacet: event.args._newFacet,
+        });
         break;
       case "FacetRemoved":
-        actions.removed.push(event.args.facet);
+        actions.removed.push(event.args._facet);
         break;
       case "DiamondDelegateCall":
         if (actions.delegate !== zeroAddress)
           throw new Error("Multiple migration events");
-        actions.delegate = event.args.delegate;
-        actions.calldata = event.args.data;
+        actions.delegate = event.args._delegate;
+        actions.calldata = event.args._delegateCalldata;
         break;
       case "DiamondMetadata":
-        if (tag !== undefined || event.args.data !== "0x")
+        if (tag !== undefined || event.args._data !== "0x")
           throw new Error("Unexpected upgrade metadata");
-        tag = event.args.tag;
+        tag = event.args._tag;
         break;
     }
   }
-  const call = preparedCall(proposal.expected, proposal.proposed, actions);
+  const call = preparedCall(abi, proposal.expected, proposal.proposed, actions);
   if (tag !== call.args[5] || proposal.data !== encodeFunctionData(call)) {
     throw new Error(
       "Receipt does not match the prepared upgrade and deployment records",

@@ -5,17 +5,23 @@
 import { artifacts } from "hardhat";
 import { keccak256 } from "viem";
 import { readFile } from "node:fs/promises";
-import type { StorageSnapshot } from "./types.js";
-type Ast = { [key: string]: any };
-function walk(node: unknown, fn: (node: Ast) => void): void {
-  if (!node || typeof node !== "object") return;
-  if (Array.isArray(node)) {
-    for (const child of node) walk(child, fn);
-    return;
-  }
-  fn(node as Ast);
-  for (const value of Object.values(node)) walk(value, fn);
-}
+import type {
+  SourceUnit,
+  FunctionDefinition,
+  Expression,
+  StructDefinition,
+  EnumDefinition,
+  TypeName,
+  VariableDeclaration,
+} from "solidity-ast";
+import { storageSchema, type StorageSnapshot } from "./records.js";
+
+type CompilerSources = Record<string, { ast: SourceUnit }>;
+type Definitions = Map<
+  number,
+  { node: StructDefinition | EnumDefinition; key: string }
+>;
+
 function stable(node: unknown): unknown {
   if (Array.isArray(node)) return node.map(stable);
   if (!node || typeof node !== "object") return node;
@@ -41,30 +47,44 @@ function stable(node: unknown): unknown {
 }
 // Resolve the Compose convention: a getter returns a struct pointer, assigns a
 // constant to a local position, then sets the pointer's .slot in assembly.
-function storageSlot(getter: Ast, constants: Map<number, Ast>) {
+function storageSlot(
+  getter: FunctionDefinition,
+  constants: Map<number, Expression>,
+) {
   const [pointer] = getter.returnParameters.parameters;
-  const statements = getter.body?.statements ?? [];
-  for (const statement of statements) {
-    for (const assignment of statement.AST?.statements ?? []) {
-      if (assignment.variableNames?.[0]?.name !== pointer.name + ".slot")
-        continue;
-      const variable = statements.find(
-        (s: Ast) =>
-          s.nodeType === "VariableDeclarationStatement" &&
-          s.declarations[0]?.name === assignment.value?.name,
-      );
-      const value = constants.get(
-        variable?.initialValue?.referencedDeclaration,
-      );
-      const literal = value?.arguments?.[0];
+  const positions = new Map<string, number>();
+  for (const statement of getter.body?.statements ?? []) {
+    if (
+      statement.nodeType === "VariableDeclarationStatement" &&
+      statement.initialValue?.nodeType === "Identifier"
+    ) {
+      const [local] = statement.declarations;
+      const id = statement.initialValue.referencedDeclaration;
+      if (local && id != null) positions.set(local.name, id);
+    }
+    if (statement.nodeType !== "InlineAssembly") continue;
+    for (const assignment of statement.AST.statements) {
       if (
-        value?.expression?.name === "keccak256" &&
-        literal?.nodeType === "Literal" &&
-        literal.kind === "string"
+        assignment.nodeType !== "YulAssignment" ||
+        assignment.variableNames[0]?.name !== pointer.name + ".slot" ||
+        assignment.value.nodeType !== "YulIdentifier"
       )
-        return keccak256(`0x${literal.hexValue}`);
+        continue;
+      const id = positions.get(assignment.value.name);
+      if (id === undefined) continue;
+      const value = constants.get(id);
+      if (
+        value?.nodeType === "FunctionCall" &&
+        value.expression.nodeType === "Identifier" &&
+        value.expression.name === "keccak256"
+      ) {
+        const [literal] = value.arguments;
+        if (literal?.nodeType === "Literal" && literal.kind === "string")
+          return keccak256(`0x${literal.hexValue}`);
+      }
       if (
         value?.nodeType === "Literal" &&
+        value.value &&
         /^0x[0-9a-f]{64}$/i.test(value.value)
       )
         return value.value.toLowerCase();
@@ -72,32 +92,46 @@ function storageSlot(getter: Ast, constants: Map<number, Ast>) {
   }
 }
 
-type Definitions = Map<number, { node: Ast; key: string }>;
+function fieldType(member: VariableDeclaration) {
+  if (!member.typeName)
+    throw new Error(`Missing storage type for ${member.name}`);
+  return member.typeName;
+}
+
+function typeString(type: TypeName) {
+  const text = type.typeDescriptions.typeString;
+  if (!text) throw new Error(`Missing compiler type for ${type.nodeType}`);
+  return text;
+}
 
 // Unlike a compiler type string, this shape is independent of the name of the
 // declaring facet. A nested type change still changes the enclosing field.
 function slotType(
-  type: Ast,
+  type: TypeName,
   definitions: Definitions,
   visiting = new Set<number>(),
 ): string {
   if (type.nodeType === "Mapping")
     return `mapping(${slotType(type.keyType, definitions, visiting)} => ${slotType(type.valueType, definitions, visiting)})`;
-  if (type.nodeType === "ArrayTypeName")
-    return (
-      slotType(type.baseType, definitions, visiting) +
-      type.typeDescriptions.typeString.match(/\[\d*\]$/)[0]
-    );
+  if (type.nodeType === "ArrayTypeName") {
+    const suffix = typeString(type).match(/\[\d*\]$/);
+    if (!suffix)
+      throw new Error(`Invalid array storage type ${typeString(type)}`);
+    return slotType(type.baseType, definitions, visiting) + suffix[0];
+  }
+  if (type.nodeType !== "UserDefinedTypeName") return typeString(type);
   const def = definitions.get(type.referencedDeclaration)?.node;
-  if (!def) return type.typeDescriptions.typeString;
+  if (!def) return typeString(type);
   if (visiting.has(def.id)) return `recursive(${def.name})`;
   const path = new Set(visiting).add(def.id);
   return (
     def.nodeType +
     JSON.stringify(
-      def.members.map((member: Ast) => [
+      def.members.map((member) => [
         member.name,
-        member.typeName && slotType(member.typeName, definitions, path),
+        member.nodeType === "VariableDeclaration"
+          ? slotType(fieldType(member), definitions, path)
+          : null,
       ]),
     )
   );
@@ -109,110 +143,106 @@ export async function storageSnapshot(
   const result: StorageSnapshot = { structs: {}, bindings: {} };
   const builds = new Map<string, Map<string, Set<string>>>();
   for (const name of names) {
-    const id = await artifacts.getBuildInfoId(name);
-    if (!id) throw new Error(`Missing compiler AST for ${name}`);
-    const sources = builds.get(id) ?? new Map<string, Set<string>>();
-    const { sourceName, contractName } = await artifacts.readArtifact(name);
-    const contracts = sources.get(sourceName) ?? new Set<string>();
+    const { buildInfoId, inputSourceName, contractName } =
+      await artifacts.readArtifact(name);
+    if (!buildInfoId || !inputSourceName)
+      throw new Error(`Missing compiler AST for ${name}`);
+    const sources = builds.get(buildInfoId) ?? new Map<string, Set<string>>();
+    const contracts = sources.get(inputSourceName) ?? new Set<string>();
     contracts.add(contractName);
-    sources.set(sourceName, contracts);
-    builds.set(id, sources);
+    sources.set(inputSourceName, contracts);
+    builds.set(buildInfoId, sources);
   }
   for (const [build, roots] of builds) {
     const file = await artifacts.getBuildInfoOutputPath(build);
     if (!file) throw new Error(`Missing compiler output ${build}`);
-    const { output } = JSON.parse(await readFile(file, "utf8"));
-    // A compiler job can contain unrelated contracts. Only snapshot the selected
-    // facets' transitive source dependencies, otherwise adding a test contract
-    // or an unrelated diamond can change another diamond's storage baseline.
-    const reachable = new Set<string>();
-    const sourceKeys = new Map(
-      Object.keys(output.sources).map((key) => [key.replace(/^\.\//, ""), key]),
+    const { output }: { output: { sources: CompilerSources } } = JSON.parse(
+      await readFile(file, "utf8"),
     );
-    const include = (source: string) => {
-      const normalized = source.replace(/^\.\//, "");
-      const candidates = Object.keys(output.sources).filter((key) =>
-        key.endsWith(`/${normalized}`),
-      );
-      source =
-        sourceKeys.get(normalized) ??
-        (candidates.length === 1 ? candidates[0] : source);
-      if (reachable.has(source)) return source;
-      const entry = output.sources[source];
-      if (!entry?.ast) throw new Error(`Missing source AST for ${source}`);
-      reachable.add(source);
-      walk(entry.ast, (node) => {
+    // A compiler job may contain other diamonds. Follow only the selected
+    // artifacts and their imports, using solc's exact source names.
+    const reachable = new Map<string, SourceUnit>();
+    function include(source: string) {
+      if (reachable.has(source)) return;
+      const ast = output.sources[source]?.ast;
+      if (!ast) throw new Error(`Missing source AST for ${source}`);
+      reachable.set(source, ast);
+      for (const node of ast.nodes)
         if (node.nodeType === "ImportDirective") include(node.absolutePath);
-      });
-      return source;
-    };
-    const selected = new Map<string, Set<string>>();
-    for (const [source, names] of roots) selected.set(include(source), names);
+    }
+    for (const source of roots.keys()) include(source);
     const definitions: Definitions = new Map();
-    const constants = new Map<number, Ast>();
-    const getters: Ast[] = [];
-    for (const [source, entry] of Object.entries(output.sources).filter(
-      ([source]) => reachable.has(source),
-    ) as [string, Ast][]) {
-      const contracts = selected.get(source);
-      const inherited = new Set<number>();
-      for (const declaration of entry.ast.nodes)
-        if (contracts?.has(declaration.name))
-          for (const id of declaration.linearizedBaseContracts ?? [])
-            inherited.add(id);
-      for (const declaration of entry.ast.nodes) {
-        if (
-          contracts &&
-          declaration.nodeType === "ContractDefinition" &&
-          !contracts.has(declaration.name) &&
-          !inherited.has(declaration.id)
-        )
-          continue;
-        walk(declaration, (node) => {
-          if (node.nodeType === "VariableDeclaration" && node.constant)
-            constants.set(node.id, node.value);
-          const getter =
-            node.nodeType === "FunctionDefinition" &&
-            node.returnParameters.parameters[0]?.storageLocation === "storage";
-          if (getter) getters.push(node);
-          if (["StructDefinition", "EnumDefinition"].includes(node.nodeType))
+    const constants = new Map<number, Expression>();
+    const getters: FunctionDefinition[] = [];
+    for (const [source, ast] of reachable) {
+      const selected = roots.get(source);
+      const included = new Set<number>();
+      if (selected) {
+        for (const name of selected) {
+          const contract = ast.nodes.find(
+            (n) => n.nodeType === "ContractDefinition" && n.name === name,
+          );
+          if (contract?.nodeType !== "ContractDefinition")
+            throw new Error(`Missing contract AST for ${source}:${name}`);
+          for (const id of contract.linearizedBaseContracts) included.add(id);
+        }
+      }
+      for (const declaration of ast.nodes) {
+        const contract =
+          declaration.nodeType === "ContractDefinition"
+            ? declaration
+            : undefined;
+        if (contract && selected && !included.has(contract.id)) continue;
+        for (const node of contract ? contract.nodes : [declaration]) {
+          if (
+            node.nodeType === "StructDefinition" ||
+            node.nodeType === "EnumDefinition"
+          ) {
             definitions.set(node.id, {
               node,
-              key: `${source}:${node.canonicalName ?? node.name}`,
+              key: `${source}:${node.canonicalName}`,
             });
-          if (
-            getter ||
-            (node.nodeType === "VariableDeclaration" &&
-              node.constant &&
-              /STORAGE.*(POSITION|SLOT)|^(POSITION|SLOT)$/.test(node.name))
-          ) {
-            const scope =
-              declaration.nodeType === "ContractDefinition"
-                ? declaration.name + "."
-                : "";
-            const key = `${source}:${scope}${node.name}`;
-            const value = JSON.stringify(
-              stable(
-                node.nodeType === "FunctionDefinition" ? node.body : node.value,
-              ),
-            );
-            if (result.bindings[key] && result.bindings[key] !== value)
-              throw new Error(`Conflicting storage binding ${key}`);
-            result.bindings[key] = value;
+            continue;
           }
-        });
+          if (
+            node.nodeType === "VariableDeclaration" &&
+            node.constant &&
+            node.value
+          ) {
+            constants.set(node.id, node.value);
+            if (!/STORAGE.*(POSITION|SLOT)|^(POSITION|SLOT)$/.test(node.name))
+              continue;
+          } else if (
+            node.nodeType === "FunctionDefinition" &&
+            node.returnParameters.parameters[0]?.storageLocation ===
+              "storage" &&
+            node.body
+          ) {
+            getters.push(node);
+          } else continue;
+          const scope = contract ? contract.name + "." : "";
+          const key = `${source}:${scope}${node.name}`;
+          const value = JSON.stringify(
+            stable(
+              node.nodeType === "FunctionDefinition" ? node.body : node.value,
+            ),
+          );
+          if (result.bindings[key] && result.bindings[key] !== value)
+            throw new Error(`Conflicting storage binding ${key}`);
+          result.bindings[key] = value;
+        }
       }
     }
     for (const getter of getters) {
       const slot = storageSlot(getter, constants);
       if (!slot) continue;
-      const id =
-        getter.returnParameters.parameters[0].typeName.referencedDeclaration;
-      const root = definitions.get(id)?.node;
+      const type = fieldType(getter.returnParameters.parameters[0]);
+      if (type.nodeType !== "UserDefinedTypeName") continue;
+      const root = definitions.get(type.referencedDeclaration)?.node;
       if (root?.nodeType !== "StructDefinition") continue;
       const key = "slot:" + slot;
       const fields = root.members.map(
-        (m: Ast) => `${m.name}:${slotType(m.typeName, definitions)}`,
+        (m) => `${m.name}:${slotType(fieldType(m), definitions)}`,
       );
       const previous = result.structs[key];
       if (
@@ -230,18 +260,23 @@ export async function storageSnapshot(
     }
     const visited = new Set<number>();
     const nested = new Set<number>();
-    const visit = (id: number, root = false) => {
+    function visitType(type: TypeName) {
+      if (type.nodeType === "Mapping") {
+        visitType(type.keyType);
+        visitType(type.valueType);
+      } else if (type.nodeType === "ArrayTypeName") visitType(type.baseType);
+      else if (type.nodeType === "UserDefinedTypeName")
+        visit(type.referencedDeclaration);
+    }
+    function visit(id: number, root = false) {
       if (!root) nested.add(id);
       if (visited.has(id)) return;
       const def = definitions.get(id);
       if (!def) return;
       visited.add(id);
-      for (const member of def.node.members)
-        walk(member.typeName, (n) => {
-          if (typeof n.referencedDeclaration === "number")
-            visit(n.referencedDeclaration);
-        });
-    };
+      if (def.node.nodeType === "StructDefinition")
+        for (const member of def.node.members) visitType(fieldType(member));
+    }
     for (const [id, { node }] of definitions)
       if (node.nodeType === "StructDefinition" && /Storage$/.test(node.name))
         visit(id, true);
@@ -250,7 +285,8 @@ export async function storageSnapshot(
       const value = {
         appendable: /Storage$/.test(node.name) && !nested.has(id),
         fields: node.members.map(
-          (m: Ast) => `${m.name}:${m.typeDescriptions?.typeString ?? "enum"}`,
+          (m) =>
+            `${m.name}:${m.nodeType === "EnumValue" ? "enum" : typeString(fieldType(m))}`,
         ),
       };
       if (
@@ -261,20 +297,7 @@ export async function storageSnapshot(
       result.structs[key] = value;
     }
   }
-  return result;
-}
-export function assertStorageBaseline(
-  storage: StorageSnapshot | undefined,
-): asserts storage is StorageSnapshot {
-  if (
-    !storage?.structs ||
-    !Object.keys(storage.structs).length ||
-    !storage.bindings ||
-    !Object.keys(storage.bindings).length
-  )
-    throw new Error(
-      "Missing deployment storage baseline; verify and record the original compiled layout before upgrading",
-    );
+  return storageSchema.parse(result);
 }
 
 export function assertStorageCompatible(

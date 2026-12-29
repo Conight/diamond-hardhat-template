@@ -5,12 +5,11 @@ import { rm, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { artifacts, network } from "hardhat";
 import { toFunctionSelector, zeroAddress, zeroHash } from "viem";
-import { getCustomNFTConfig } from "../config/customNFT.js";
+import { customNFTConfig } from "../config/customNFT.js";
 import { deployDiamond, upgradeDiamond } from "../scripts/libraries/diamond.js";
 import {
   getDeploymentPath,
   loadDeployment,
-  validateDeployment,
 } from "../scripts/libraries/deployment.js";
 import {
   inspectFacetArtifact,
@@ -26,14 +25,17 @@ import type {
   OperationOptions,
 } from "../scripts/libraries/types.js";
 
-const approve: OperationOptions = { confirm: async () => true };
+const approve: OperationOptions = {
+  mode: "execute",
+  confirm: async () => true,
+};
 async function setup(t: TestContext) {
   const connection = await network.create("hardhatMainnet");
   const { viem } = connection;
   const client = await viem.getPublicClient();
   const [owner, other] = await viem.getWalletClients();
   const networkName = `test-${randomUUID()}`;
-  const config = getCustomNFTConfig("hardhatMainnet");
+  const config = customNFTConfig;
   t.after(async () => {
     await connection.close();
     await rm(path.dirname(getDeploymentPath(networkName, config.name)), {
@@ -46,14 +48,38 @@ async function setup(t: TestContext) {
 
 // These tests exercise real EVM calls and the production deployment orchestrator.
 describe("ERC-8153 deployment and upgrades", () => {
+  it("rejects invalid script options before wallet access", async (t) => {
+    const { viem, config, networkName } = await setup(t);
+    t.mock.method(viem, "getWalletClients", () =>
+      assert.fail("Invalid options reached the wallet"),
+    );
+    // Simulate untyped script inputs at the public API boundary.
+    const invalid = JSON.parse('{"mode":"unknown"}');
+    const missingSink = JSON.parse('{"mode":"prepare"}');
+    await assert.rejects(
+      deployDiamond(viem, networkName, config, invalid),
+      /Deployment requires/,
+    );
+    await assert.rejects(
+      upgradeDiamond(viem, networkName, config, invalid),
+      /Upgrade requires/,
+    );
+    await assert.rejects(
+      upgradeDiamond(viem, networkName, config, missingSink),
+      /onPrepared/,
+    );
+    await assert.rejects(
+      deployDiamond(viem, networkName, config, missingSink),
+      /Deployment requires/,
+    );
+  });
+
   it("previews deployments and upgrades without transactions, confirmation, or record writes", async (t) => {
     const { viem, client, owner, config, networkName } = await setup(t);
-    const options: OperationOptions = {
-      dryRun: true,
-      confirm: async () => {
-        assert.fail("Dry run must not confirm");
-      },
-    };
+    const options: OperationOptions = { mode: "plan" };
+    t.mock.method(viem, "getWalletClients", () =>
+      assert.fail("Planning must not access a wallet"),
+    );
     const before = await client.getTransactionCount({
       address: owner.account.address,
     });
@@ -66,6 +92,7 @@ describe("ERC-8153 deployment and upgrades", () => {
       readFile(getDeploymentPath(networkName, config.name)),
       { code: "ENOENT" },
     );
+    t.mock.restoreAll();
     await deployDiamond(viem, networkName, config, approve);
     const record = await readFile(
       getDeploymentPath(networkName, config.name),
@@ -74,6 +101,9 @@ describe("ERC-8153 deployment and upgrades", () => {
     const nonce = await client.getTransactionCount({
       address: owner.account.address,
     });
+    t.mock.method(viem, "getWalletClients", () =>
+      assert.fail("Planning must not access a wallet"),
+    );
     await upgradeDiamond(
       viem,
       networkName,
@@ -115,7 +145,7 @@ describe("ERC-8153 deployment and upgrades", () => {
           ...incompatible,
           replacements: { IncompatibleSupplyFacet: "CustomNFTFacet" },
         },
-        { confirm: failConfirm },
+        { mode: "execute", confirm: failConfirm },
       ),
       /Unsafe storage layout change: slot:/,
     );
@@ -124,12 +154,12 @@ describe("ERC-8153 deployment and upgrades", () => {
     assert.ok(retired);
     const before = await nonce();
     await assert.rejects(
-      upgradeDiamond(viem, networkName, incompatible, { dryRun: true }),
+      upgradeDiamond(viem, networkName, incompatible, { mode: "plan" }),
       /Unsafe storage layout change: slot:/,
     );
     await assert.rejects(
       upgradeDiamond(viem, networkName, incompatible, {
-        prepareOnly: true,
+        mode: "prepare",
         confirm: failConfirm,
         onPrepared: async () =>
           assert.fail("Cannot prepare an incompatible upgrade"),
@@ -162,13 +192,53 @@ describe("ERC-8153 deployment and upgrades", () => {
           { ...config, facets: [...config.facets, "SelectiveFacet"] },
           approve,
         ),
-        /Missing deployment storage baseline/,
+        /storage/,
       );
     }
     assert.equal(
       await client.getTransactionCount({ address: owner.account.address }),
       before,
     );
+  });
+
+  it("requires one complete deployment format before reading the network", async (t) => {
+    const { viem, config, networkName } = await setup(t);
+    const result = await deployDiamond(viem, networkName, config, approve);
+    assert.ok(result);
+    const record = result.deployment;
+    assert.equal("version" in record, false);
+    const broken = structuredClone(record);
+    Object.values(broken.storage.structs)[0].fields = [];
+    const repeated = structuredClone(record);
+    repeated.facets.CustomNFTFacet.address = record.facets.ERC165Facet.address;
+    const mismatched = structuredClone(record);
+    mismatched.functions[0].contract = "WrongFacet";
+    const wrongSignature = structuredClone(record);
+    wrongSignature.functions[0].signature = "wrong()";
+
+    t.mock.method(viem, "getPublicClient", () =>
+      assert.fail("Invalid deployment reached the network"),
+    );
+    for (const invalid of [
+      { ...record, version: 3 },
+      { ...record, standard: "unknown" },
+      { ...record, chainId: 0 },
+      { ...record, blockHash: "0x" },
+      { ...record, upgradeHistory: [{}] },
+      broken,
+      repeated,
+      mismatched,
+      wrongSignature,
+    ]) {
+      await writeFile(
+        getDeploymentPath(networkName, config.name),
+        JSON.stringify(invalid),
+      );
+      await assert.rejects(
+        upgradeDiamond(viem, networkName, config, { mode: "plan" }),
+        { name: "ZodError" },
+      );
+    }
   });
 
   it("rejects incompatible diamond constructors before deploying facets", async (t) => {
@@ -281,7 +351,7 @@ describe("ERC-8153 deployment and upgrades", () => {
       true,
     );
     assert.equal(result.deployment.standard, "ERC-8153");
-    assert.equal(result.deployment.version, 3);
+    assert.ok(Object.keys(result.deployment.storage.structs).length > 0);
     assert.equal(result.deployment.upgradeHistory[0].migrationExecuted, true);
     assert.deepEqual(
       await loadDeployment(networkName, config.name),
@@ -403,6 +473,7 @@ describe("ERC-8153 deployment and upgrades", () => {
       address: owner.account.address,
     });
     await upgradeDiamond(viem, networkName, config, {
+      mode: "execute",
       confirm: async () => {
         assert.fail("No-op must not request confirmation");
       },
@@ -429,6 +500,7 @@ describe("ERC-8153 deployment and upgrades", () => {
     );
     assert.equal(
       await deployDiamond(viem, networkName, config, {
+        mode: "execute",
         confirm: async () => false,
       }),
       undefined,
@@ -467,7 +539,7 @@ describe("ERC-8153 deployment and upgrades", () => {
       { client: { wallet: other } },
     );
     await viem.assertions.revertWithCustomError(
-      migration.write.migrate([{ mintTo: other.account.address }]),
+      migration.write.migrate(),
       migration,
       "OwnerUnauthorizedAccount",
     );
@@ -505,6 +577,7 @@ describe("ERC-8153 deployment and upgrades", () => {
     };
     await deployDiamond(viem, networkName, initial, approve);
     const migrated = await upgradeDiamond(viem, networkName, config, {
+      mode: "execute",
       confirm: async (plan) => {
         assert.equal(plan.diff.hasChanges, false);
         assert.equal(plan.migration, "CustomNFTMigrationFacet");
@@ -533,7 +606,7 @@ describe("ERC-8153 deployment and upgrades", () => {
         ...config,
         migration: {
           facetName: "MigrationV2Facet",
-          args: { mintTo: other.account.address },
+          args: [{ mintTo: other.account.address }],
         },
         replacements: { MigrationV2Facet: "CustomNFTMigrationFacet" },
       },
@@ -579,7 +652,7 @@ describe("ERC-8153 deployment and upgrades", () => {
           ...config,
           migration: {
             facetName: "RevertingMigrationFacet",
-            args: { mintTo: owner.account.address },
+            args: [{ mintTo: owner.account.address }],
           },
           replacements: { RevertingMigrationFacet: "CustomNFTMigrationFacet" },
         },
@@ -606,14 +679,13 @@ describe("ERC-8153 deployment and upgrades", () => {
     const first = await deployDiamond(viem, networkName, config, approve);
     assert.ok(first);
     const extra = await viem.deployContract("SelectiveFacet");
-    await executeDiamondUpgrade(
-      client,
-      owner,
-      first.diamondAddress,
-      [extra.address],
-      [],
-      [],
-    );
+    await executeDiamondUpgrade(client, owner, first.diamondAddress, {
+      added: [extra.address],
+      replaced: [],
+      removed: [],
+      delegate: zeroAddress,
+      calldata: "0x",
+    });
     const nonce = await client.getTransactionCount({
       address: owner.account.address,
     });
@@ -625,7 +697,6 @@ describe("ERC-8153 deployment and upgrades", () => {
       await client.getTransactionCount({ address: owner.account.address }),
       nonce,
     );
-    assert.throws(() => validateDeployment({ version: 2 }), /Only ERC-8153/);
   });
 
   it("builds client ABIs from routed functions and keeps canonical tuple overloads", async () => {

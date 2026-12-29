@@ -13,7 +13,7 @@ export default async function selectorsTask(
   _args: {},
   hre: HardhatRuntimeEnvironment,
 ): Promise<void> {
-  await hre.tasks.getTask("compile").run();
+  await hre.tasks.getTask("build").run();
   const connection = await hre.network.create("hardhatMainnet");
   try {
     const client = await connection.viem.getPublicClient();

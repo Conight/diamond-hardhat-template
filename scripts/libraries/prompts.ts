@@ -44,9 +44,9 @@ export async function confirmChanges(plan: OperationPlan): Promise<boolean> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
     const answer = await rl.question(
-      plan.prepareOnly
+      plan.action === "prepare"
         ? "Deploy changed facets and prepare a governance proposal? (y/N): "
-        : `Proceed with ${plan.isUpgrade ? "upgrade" : "deployment"}? (y/N): `,
+        : `Proceed with ${plan.action === "upgrade" ? "upgrade" : "deployment"}? (y/N): `,
     );
     return ["y", "yes"].includes(answer.trim().toLowerCase());
   } finally {

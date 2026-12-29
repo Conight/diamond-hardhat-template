@@ -2,11 +2,8 @@ import { toFunctionSelector, type Abi, type AbiItem } from "viem";
 import { formatAbiItem } from "viem/utils";
 import type { Selector } from "./types.js";
 
-/** Only include facet functions actually routed by this deployment. */
-export function buildDiamondAbi(
-  diamondAbi: Abi,
-  facets: readonly { abi: Abi; selectors: readonly Selector[] }[],
-): Abi {
+/** Canonical signatures preserve tuple overloads across facets and chains. */
+export function mergeAbis(abis: readonly Abi[]): Abi {
   const entries = new Map<string, AbiItem>();
   function add(item: AbiItem) {
     const key =
@@ -15,7 +12,16 @@ export function buildDiamondAbi(
         : item.type;
     entries.set(key, item);
   }
-  diamondAbi.forEach(add);
+  for (const abi of abis) abi.forEach(add);
+  return [...entries.values()];
+}
+
+/** Only include facet functions actually routed by this deployment. */
+export function buildDiamondAbi(
+  diamondAbi: Abi,
+  facets: readonly { abi: Abi; selectors: readonly Selector[] }[],
+): Abi {
+  const routed: AbiItem[] = [];
   for (const { abi, selectors } of facets) {
     for (const selector of selectors) {
       if (
@@ -31,9 +37,10 @@ export function buildDiamondAbi(
     }
     for (const item of abi) {
       if (item.type === "function") {
-        if (selectors.includes(toFunctionSelector(item))) add(item);
-      } else if (item.type === "event" || item.type === "error") add(item);
+        if (selectors.includes(toFunctionSelector(item))) routed.push(item);
+      } else if (item.type === "event" || item.type === "error")
+        routed.push(item);
     }
   }
-  return [...entries.values()];
+  return mergeAbis([diamondAbi, routed]);
 }

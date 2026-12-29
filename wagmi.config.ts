@@ -2,9 +2,8 @@ import { defineConfig } from "@wagmi/cli";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Abi, Address } from "viem";
-import { formatAbiItem } from "viem/utils";
-import { buildDiamondAbi } from "./scripts/libraries/abi.js";
-import type { DiamondDeployment } from "./scripts/libraries/types.js";
+import { buildDiamondAbi, mergeAbis } from "./scripts/libraries/abi.js";
+import { deploymentSchema } from "./scripts/libraries/records.js";
 
 const artifactsDir = join(process.cwd(), "artifacts/contracts");
 const deploymentsDir = join(process.cwd(), "deployment");
@@ -25,7 +24,7 @@ function loadAbi(name: string): Abi {
   const paths = artifactPaths.get(name) ?? [];
   if (paths.length !== 1)
     throw new Error(
-      `Expected one artifact for ${name}, found ${paths.length}. Run pnpm compile.`,
+      `Expected one artifact for ${name}, found ${paths.length}. Run pnpm build.`,
     );
   return JSON.parse(readFileSync(paths[0], "utf8")).abi;
 }
@@ -45,18 +44,9 @@ if (existsSync(deploymentsDir)) {
     for (const file of readdirSync(directory).filter(
       (f) => f.endsWith(".json") && !f.endsWith(".proposal.json"),
     )) {
-      const data = JSON.parse(
-        readFileSync(join(directory, file), "utf8"),
-      ) as DiamondDeployment;
-      if (
-        data.version !== 3 ||
-        data.standard !== "ERC-8153" ||
-        !Number.isSafeInteger(data.chainId)
-      ) {
-        throw new Error(
-          `${network.name}/${file}: expected an ERC-8153 deployment record`,
-        );
-      }
+      const data = deploymentSchema.parse(
+        JSON.parse(readFileSync(join(directory, file), "utf8")),
+      );
       const name = file.slice(0, -5);
       const entry = contracts.get(name) ?? {
         addresses: {},
@@ -92,18 +82,6 @@ if (contracts.size === 0)
     "No ERC-8153 deployments found. Deploy a diamond before generating client ABIs.",
   );
 
-// Each chain contributes only its routed functions. Canonical signatures preserve tuple overloads.
-function mergeAbis(abis: Abi[]): Abi {
-  const items = new Map<string, Abi[number]>();
-  for (const item of abis.flat()) {
-    const key =
-      item.type === "function" || item.type === "event" || item.type === "error"
-        ? `${item.type}:${formatAbiItem(item)}`
-        : item.type;
-    items.set(key, item);
-  }
-  return [...items.values()];
-}
 export default defineConfig({
   out: "abi.ts",
   contracts: [...contracts].map(([name, entry]) => ({

@@ -1,6 +1,7 @@
 import hardhatToolboxViemPlugin from "@nomicfoundation/hardhat-toolbox-viem";
 import { defineConfig, task } from "hardhat/config";
-import { diamondTask } from "./tasks/definition.js";
+import { customNFTConfig } from "./config/customNFT.js";
+import { diamondTask } from "./tasks/diamond.js";
 
 const selectors = task("selectors", "Generate new selectors file")
   .setAction(() => import("./tasks/selectors.js"))
@@ -10,37 +11,21 @@ const selectors = task("selectors", "Generate new selectors file")
 const customNFT = diamondTask(
   "customNFT",
   "Deploy & upgrade customNFT",
-  () => import("@/tasks/customNFT.js"),
+  customNFTConfig,
 );
+
+const compiler = {
+  version: "0.9.0",
+  settings: {
+    evmVersion: "prague",
+    optimizer: { enabled: true, runs: 999999 },
+    viaIR: true,
+  },
+};
 
 export default defineConfig({
   plugins: [hardhatToolboxViemPlugin],
-  solidity: {
-    profiles: {
-      default: {
-        version: "0.9.0",
-        settings: {
-          evmVersion: "prague",
-          optimizer: {
-            enabled: true,
-            runs: 999999,
-          },
-          viaIR: true,
-        },
-      },
-      production: {
-        version: "0.9.0",
-        settings: {
-          evmVersion: "prague",
-          optimizer: {
-            enabled: true,
-            runs: 999999,
-          },
-          viaIR: true,
-        },
-      },
-    },
-  },
+  solidity: { profiles: { default: compiler, production: compiler } },
   networks: {
     localhost: {
       type: "http",

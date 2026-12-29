@@ -1,7 +1,7 @@
 /** Plan whole-facet operations using the diamond's actual routing table. */
 import type { Address, PublicClient } from "viem";
+import type { DiamondDeployment } from "./records.js";
 import type {
-  DiamondDeployment,
   DiamondDiff,
   ExistingFacet,
   FacetArtifact,

@@ -5,7 +5,7 @@ import path from "node:path";
 import { it, type TestContext } from "node:test";
 import { network } from "hardhat";
 import { encodeFunctionData, keccak256, toHex, zeroHash, type Hex } from "viem";
-import { getCustomNFTConfig } from "../config/customNFT.js";
+import { customNFTConfig } from "../config/customNFT.js";
 import {
   deployDiamond,
   upgradeDiamond,
@@ -42,7 +42,7 @@ async function setup(t: TestContext) {
 it("prepares a non-owner upgrade and finalizes only its executed routing, migration and storage baseline", async (t) => {
   const { viem, deployer, a, b, client, council, mine, wait } = await setup(t);
   const name = "governance-" + randomUUID();
-  const config = getCustomNFTConfig("hardhatMainnet");
+  const config = customNFTConfig;
   t.after(() =>
     rm(path.dirname(getDeploymentPath(name, config.name)), {
       recursive: true,
@@ -50,7 +50,10 @@ it("prepares a non-owner upgrade and finalizes only its executed routing, migrat
     }),
   );
   const confirm = async () => true;
-  const initial = await deployDiamond(viem, name, config, { confirm });
+  const initial = await deployDiamond(viem, name, config, {
+    mode: "execute",
+    confirm,
+  });
   assert.ok(initial);
   const diamond = initial.diamondAddress;
   const read = () => loadDeployment(name, config.name);
@@ -66,12 +69,12 @@ it("prepares a non-owner upgrade and finalizes only its executed routing, migrat
     ],
     migration: {
       facetName: "MigrationV2Facet",
-      args: { mintTo: a.account.address },
+      args: [{ mintTo: a.account.address }],
     },
     replacements: { MigrationV2Facet: "CustomNFTMigrationFacet" },
   };
   await assert.rejects(
-    upgradeDiamond(viem, name, next, { confirm }),
+    upgradeDiamond(viem, name, next, { mode: "execute", confirm }),
     /not the diamond owner/,
   );
   const inspect = await viem.getContractAt("DiamondInspectFacet", diamond);
@@ -82,7 +85,7 @@ it("prepares a non-owner upgrade and finalizes only its executed routing, migrat
   let proposal!: PreparedUpgrade;
   await upgradeDiamond(viem, name, next, {
     confirm,
-    prepareOnly: true,
+    mode: "prepare",
     onPrepared: async (p) => {
       proposal = JSON.parse(JSON.stringify(p));
     },
@@ -92,6 +95,18 @@ it("prepares a non-owner upgrade and finalizes only its executed routing, migrat
     before + 2,
   );
   assert.deepEqual(await inspect.read.facets(), originalRoutes);
+  assert.deepEqual(await read(), initial.deployment);
+  for (const invalid of [
+    { ...proposal, proposed: { ...proposal.proposed, storage: undefined } },
+    { ...proposal, expected: { ...proposal.expected, functions: [] } },
+    { ...proposal, data: "0x" },
+    { ...proposal, unknownField: 1 },
+  ]) {
+    await assert.rejects(
+      finalizePreparedUpgrade(viem, name, config.name, invalid, zeroHash),
+      { name: "ZodError" },
+    );
+  }
   assert.deepEqual(await read(), initial.deployment);
   const call = [proposal.target, 0n, proposal.data, zeroHash] as const;
   const approval = await mine(
@@ -110,16 +125,21 @@ it("prepares a non-owner upgrade and finalizes only its executed routing, migrat
   );
   await assert.rejects(finalize({ ...proposal, chainId: 1 }), /wrong-chain/);
   await assert.rejects(
-    finalize({ ...proposal, data: "0x" }),
+    finalize({ ...proposal, data: "0x1234abcd" }),
     /does not match the prepared/,
   );
   const edited = structuredClone(proposal);
-  edited.proposed.storage!.bindings.fake = "different";
+  edited.proposed.storage.bindings.fake = "different";
   await assert.rejects(finalize(edited), /does not match the prepared/);
   assert.deepEqual(await read(), initial.deployment);
   const finalized = await finalize(proposal);
   const last = finalized.upgradeHistory.at(-1)!;
   assert.equal(last.transactionHash, receipt.transactionHash);
+  const block = await client.getBlock({ blockHash: receipt.blockHash });
+  assert.equal(
+    last.timestamp,
+    new Date(Number(block.timestamp) * 1000).toISOString(),
+  );
   assert.equal(last.migrationExecuted, true);
   assert.deepEqual(
     [last.added.length, last.replaced.length, last.removed.length],

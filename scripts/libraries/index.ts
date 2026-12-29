@@ -2,27 +2,29 @@ export {
   deployDiamond,
   upgradeDiamond,
   deployOrUpgrade,
-  loadDeployment,
   finalizePreparedUpgrade,
 } from "./diamond.js";
 export type {
   DiamondConfig,
+  Selector,
   MigrationConfig,
+  OperationOptions,
+  UpgradeOptions,
+} from "./types.js";
+export type {
   DiamondDeployment,
   DeploymentFunction,
   DeploymentFacet,
   UpgradeRecord,
   FacetReplacement,
-  Selector,
-  HashString,
-  OperationOptions,
   PreparedUpgrade,
   StorageSnapshot,
-} from "./types.js";
+} from "./records.js";
 export { computeDiamondDiff } from "./diffing.js";
 export {
   deploymentExists,
   getDeploymentPath,
+  loadDeployment,
   saveDeployment,
 } from "./deployment.js";
 export { inspectFacetArtifact, unpackSelectors } from "./selectors.js";
