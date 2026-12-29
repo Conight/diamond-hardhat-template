@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity >=0.8.30;
+pragma solidity ^0.9.0;
 
 import "lib/token/ERC721/Mint/ERC721MintMod.sol" as ERC721MintMod;
 

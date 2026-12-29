@@ -2,15 +2,15 @@
 
 A Hardhat 3 and Viem template for **ERC-8153 Facet-Based Diamonds**, built on [Perfect-Abstractions/Compose](https://github.com/Perfect-Abstractions/Compose).
 
-The vendored Solidity library is copied from upstream commit [`8fde012d51b292136aafe6e1bbba548f8647b266`](https://github.com/Perfect-Abstractions/Compose/tree/8fde012d51b292136aafe6e1bbba548f8647b266/src) (2026-10-25, package version **0.0.7**), synchronized on 2026-10-27. Its source is kept unchanged; provenance is recorded in [`contracts/lib/upstream.json`](contracts/lib/upstream.json). Compose is still an early-stage library; this template does not constitute a security audit.
+The vendored Solidity library is copied from upstream commit [`01a15d89d8d6b122a8330f9fd0dce093d55ff344`](https://github.com/Perfect-Abstractions/Compose/tree/01a15d89d8d6b122a8330f9fd0dce093d55ff344/src) (2026-12-29, package version **0.0.7**), synchronized on 2026-12-30. All 121 upstream Solidity files are copied verbatim, including the ERC-4626 vault facets, modules, and example. The snapshot includes changes not yet published in the npm package. Provenance is recorded in [`contracts/lib/upstream.json`](contracts/lib/upstream.json). Compose is still an early-stage library; this template does not constitute a security audit.
 
 Credit for the core contracts and architecture belongs to **Perfect Abstractions, the Compose contributors, and [Nick Mudge](https://github.com/mudgen)**, creator of the Diamond standards. This repository supplies the Hardhat integration, custom NFT example, deployment tooling, and tests.
 
 ## Requirements
 
-- Node.js **26.13.0+** (LTS; `.node-version` pins the tested version)
-- pnpm **12.18.0**
-- Solidity 0.8.38 is downloaded by Hardhat. Both compiler profiles use the optimizer, viaIR, and the Prague EVM target, matching the upstream EVM requirement.
+- Node.js **26.15.1+** (LTS; `.node-version` pins the tested version)
+- pnpm **12.31.0**
+- Solidity 0.9.0 is downloaded by Hardhat. Both compiler profiles use the optimizer, viaIR, and the Prague EVM target, matching the upstream EVM requirement.
 
 ```bash
 pnpm install --frozen-lockfile

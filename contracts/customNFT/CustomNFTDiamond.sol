@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity >=0.8.30;
+pragma solidity ^0.9.0;
 
 import "lib/diamond/DiamondMod.sol" as DiamondMod;
 import "lib/access/Owner/Data/OwnerDataMod.sol" as OwnerDataMod;

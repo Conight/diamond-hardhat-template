@@ -6,6 +6,12 @@
       "ERC6909DataFacet"
     ]
   },
+  "0x01e1d114": {
+    "signature": "totalAssets()",
+    "contracts": [
+      "ERC4626DataFacet"
+    ]
+  },
   "0x01ffc9a7": {
     "signature": "supportsInterface(bytes4)",
     "contracts": [
@@ -17,6 +23,12 @@
     "contracts": [
       "ERC20MetadataFacet",
       "ERC721MetadataFacet"
+    ]
+  },
+  "0x07a2d13a": {
+    "signature": "convertToAssets(uint256)",
+    "contracts": [
+      "ERC4626ConvertToAssetsFacet"
     ]
   },
   "0x081812fc": {
@@ -36,6 +48,12 @@
     "contracts": [
       "ERC20ApproveFacet",
       "ERC721ApproveFacet"
+    ]
+  },
+  "0x0a28a477": {
+    "signature": "previewWithdraw(uint256)",
+    "contracts": [
+      "ERC4626WithdrawFacet"
     ]
   },
   "0x0e89341c": {
@@ -144,6 +162,18 @@
       "AccessControlRenounceFacet"
     ]
   },
+  "0x38d52e0f": {
+    "signature": "asset()",
+    "contracts": [
+      "ERC4626DataFacet"
+    ]
+  },
+  "0x402d267d": {
+    "signature": "maxDeposit(address)",
+    "contracts": [
+      "ERC4626DepositFacet"
+    ]
+  },
   "0x426a8493": {
     "signature": "approve(address,uint256,uint256)",
     "contracts": [
@@ -163,6 +193,12 @@
       "ERC20BurnFacet",
       "ERC721BurnFacet",
       "ERC721EnumerableBurnFacet"
+    ]
+  },
+  "0x4cdad506": {
+    "signature": "previewRedeem(uint256)",
+    "contracts": [
+      "ERC4626RedeemFacet"
     ]
   },
   "0x4e1273f4": {
@@ -225,6 +261,12 @@
       "ERC1155BurnFacet"
     ]
   },
+  "0x6e553f65": {
+    "signature": "deposit(uint256,address)",
+    "contracts": [
+      "ERC4626DepositFacet"
+    ]
+  },
   "0x70a08231": {
     "signature": "balanceOf(address)",
     "contracts": [
@@ -281,6 +323,12 @@
       "AccessControlDataFacet"
     ]
   },
+  "0x94bf804d": {
+    "signature": "mint(uint256,address)",
+    "contracts": [
+      "ERC4626MintFacet"
+    ]
+  },
   "0x95d89b41": {
     "signature": "symbol()",
     "contracts": [
@@ -319,6 +367,18 @@
       "ERC6909BurnFacet"
     ]
   },
+  "0xb3d7f6b9": {
+    "signature": "previewMint(uint256)",
+    "contracts": [
+      "ERC4626MintFacet"
+    ]
+  },
+  "0xb460af94": {
+    "signature": "withdraw(uint256,address,address)",
+    "contracts": [
+      "ERC4626WithdrawFacet"
+    ]
+  },
   "0xb6363cf2": {
     "signature": "isOperator(address,address)",
     "contracts": [
@@ -338,6 +398,12 @@
       "ERC721TransferFacet"
     ]
   },
+  "0xba087652": {
+    "signature": "redeem(uint256,address,address)",
+    "contracts": [
+      "ERC4626RedeemFacet"
+    ]
+  },
   "0xbba0d760": {
     "signature": "checkTokenBridge(address)",
     "contracts": [
@@ -348,6 +414,18 @@
     "signature": "isRoleExpired(bytes32,address)",
     "contracts": [
       "AccessControlTemporalDataFacet"
+    ]
+  },
+  "0xc63d75b6": {
+    "signature": "maxMint(address)",
+    "contracts": [
+      "ERC4626MintFacet"
+    ]
+  },
+  "0xc6e6f592": {
+    "signature": "convertToShares(uint256)",
+    "contracts": [
+      "ERC4626ConvertToSharesFacet"
     ]
   },
   "0xc87b56dd": {
@@ -366,6 +444,12 @@
     "signature": "facetAddress(bytes4)",
     "contracts": [
       "DiamondInspectFacet"
+    ]
+  },
+  "0xce96cb77": {
+    "signature": "maxWithdraw(address)",
+    "contracts": [
+      "ERC4626WithdrawFacet"
     ]
   },
   "0xd09a20c5": {
@@ -404,6 +488,12 @@
       "DiamondUpgradeFacet"
     ]
   },
+  "0xd905777e": {
+    "signature": "maxRedeem(address)",
+    "contracts": [
+      "ERC4626RedeemFacet"
+    ]
+  },
   "0xdd62ed3e": {
     "signature": "allowance(address,address)",
     "contracts": [
@@ -433,6 +523,12 @@
     "signature": "grantRoleWithExpiry(bytes32,address,uint256)",
     "contracts": [
       "AccessControlTemporalGrantFacet"
+    ]
+  },
+  "0xef8b30f7": {
+    "signature": "previewDeposit(uint256)",
+    "contracts": [
+      "ERC4626DepositFacet"
     ]
   },
   "0xf242432a": {
