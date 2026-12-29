@@ -58,7 +58,19 @@ export interface UpgradeRecord {
   readonly removed: readonly Address[];
   readonly migrationExecuted: boolean;
 }
+export interface StorageSnapshot {
+  readonly structs: Record<string, { appendable: boolean; fields: string[] }>;
+  readonly bindings: Record<string, string>;
+}
+export interface PreparedUpgrade {
+  readonly target: Address;
+  readonly data: Hex;
+  readonly chainId: number;
+  readonly expected: DiamondDeployment;
+  readonly proposed: DiamondDeployment;
+}
 export interface DiamondDeployment {
+  readonly storage?: StorageSnapshot;
   readonly version: 3;
   readonly standard: "ERC-8153";
   readonly chainId: number;
@@ -84,9 +96,15 @@ export interface DiamondConfig<TMigration = Record<string, unknown>> {
 export interface OperationPlan {
   readonly diff: DiamondDiff;
   readonly isUpgrade: boolean;
+  readonly prepareOnly?: boolean;
   readonly migration?: string;
 }
 export interface OperationOptions {
+  /** Deploy changed facets, simulate as owner and export calldata; do not execute the upgrade. */
+  readonly prepareOnly?: boolean;
+  readonly onPrepared?: (proposal: PreparedUpgrade) => Promise<void>;
+  /** Inspect and display the complete plan without transactions or record writes. */
+  readonly dryRun?: boolean;
   /** Defaults to the interactive transaction confirmation. */
   readonly confirm?: (plan: OperationPlan) => Promise<boolean>;
 }

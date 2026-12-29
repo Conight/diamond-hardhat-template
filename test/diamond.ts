@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { randomUUID } from "node:crypto";
-import { rm, readFile } from "node:fs/promises";
+import { rm, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { artifacts, network } from "hardhat";
 import { toFunctionSelector, zeroAddress, zeroHash } from "viem";
@@ -46,6 +46,151 @@ async function setup(t: TestContext) {
 
 // These tests exercise real EVM calls and the production deployment orchestrator.
 describe("ERC-8153 deployment and upgrades", () => {
+  it("previews deployments and upgrades without transactions, confirmation, or record writes", async (t) => {
+    const { viem, client, owner, config, networkName } = await setup(t);
+    const options: OperationOptions = {
+      dryRun: true,
+      confirm: async () => {
+        assert.fail("Dry run must not confirm");
+      },
+    };
+    const before = await client.getTransactionCount({
+      address: owner.account.address,
+    });
+    await deployDiamond(viem, networkName, config, options);
+    assert.equal(
+      await client.getTransactionCount({ address: owner.account.address }),
+      before,
+    );
+    await assert.rejects(
+      readFile(getDeploymentPath(networkName, config.name)),
+      { code: "ENOENT" },
+    );
+    await deployDiamond(viem, networkName, config, approve);
+    const record = await readFile(
+      getDeploymentPath(networkName, config.name),
+      "utf8",
+    );
+    const nonce = await client.getTransactionCount({
+      address: owner.account.address,
+    });
+    await upgradeDiamond(
+      viem,
+      networkName,
+      { ...config, facets: [...config.facets, "SelectiveFacet"] },
+      options,
+    );
+    assert.equal(
+      await client.getTransactionCount({ address: owner.account.address }),
+      nonce,
+    );
+    assert.equal(
+      await readFile(getDeploymentPath(networkName, config.name), "utf8"),
+      record,
+    );
+  });
+
+  it("rejects incompatible slot reuse across renamed and retired facets before confirmation or deployment", async (t) => {
+    const { viem, client, owner, config, networkName } = await setup(t);
+    const first = await deployDiamond(viem, networkName, config, approve);
+    assert.ok(first);
+    const without = {
+      ...config,
+      facets: config.facets.filter((n) => n !== "CustomNFTFacet"),
+    };
+    const incompatible = {
+      ...without,
+      facets: [...without.facets, "IncompatibleSupplyFacet"],
+    };
+    const nonce = () =>
+      client.getTransactionCount({ address: owner.account.address });
+    const failConfirm = async () =>
+      assert.fail("Cannot confirm an incompatible upgrade");
+    const start = await nonce();
+    await assert.rejects(
+      upgradeDiamond(
+        viem,
+        networkName,
+        {
+          ...incompatible,
+          replacements: { IncompatibleSupplyFacet: "CustomNFTFacet" },
+        },
+        { confirm: failConfirm },
+      ),
+      /Unsafe storage layout change: slot:/,
+    );
+    assert.equal(await nonce(), start);
+    const retired = await upgradeDiamond(viem, networkName, without, approve);
+    assert.ok(retired);
+    const before = await nonce();
+    await assert.rejects(
+      upgradeDiamond(viem, networkName, incompatible, { dryRun: true }),
+      /Unsafe storage layout change: slot:/,
+    );
+    await assert.rejects(
+      upgradeDiamond(viem, networkName, incompatible, {
+        prepareOnly: true,
+        confirm: failConfirm,
+        onPrepared: async () =>
+          assert.fail("Cannot prepare an incompatible upgrade"),
+      }),
+      /Unsafe storage layout change: slot:/,
+    );
+    assert.equal(await nonce(), before);
+    assert.deepEqual(
+      await loadDeployment(networkName, config.name),
+      retired.deployment,
+    );
+  });
+
+  it("refuses to infer a missing storage baseline from the candidate build", async (t) => {
+    const { viem, client, owner, config, networkName } = await setup(t);
+    const first = await deployDiamond(viem, networkName, config, approve);
+    assert.ok(first);
+    const before = await client.getTransactionCount({
+      address: owner.account.address,
+    });
+    for (const storage of [undefined, { structs: {}, bindings: {} }]) {
+      await writeFile(
+        getDeploymentPath(networkName, config.name),
+        JSON.stringify({ ...first.deployment, storage }),
+      );
+      await assert.rejects(
+        upgradeDiamond(
+          viem,
+          networkName,
+          { ...config, facets: [...config.facets, "SelectiveFacet"] },
+          approve,
+        ),
+        /Missing deployment storage baseline/,
+      );
+    }
+    assert.equal(
+      await client.getTransactionCount({ address: owner.account.address }),
+      before,
+    );
+  });
+
+  it("rejects incompatible diamond constructors before deploying facets", async (t) => {
+    const { viem, client, owner, config, networkName } = await setup(t);
+    const before = await client.getTransactionCount({
+      address: owner.account.address,
+    });
+    await assert.rejects(
+      deployDiamond(
+        viem,
+        networkName,
+        { ...config, name: "SelectiveFacet" },
+        approve,
+      ),
+      /constructor/,
+    );
+    assert.equal(
+      await client.getTransactionCount({ address: owner.account.address }),
+      before,
+    );
+  });
+
   it("discovers only exported selectors without sending transactions", async (t) => {
     const { client, owner } = await setup(t);
     const before = await client.getTransactionCount({

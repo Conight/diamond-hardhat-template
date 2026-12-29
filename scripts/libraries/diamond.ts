@@ -1,6 +1,7 @@
 /** ERC-8153 orchestration: plan, confirm, transact, verify, persist. */
 import {
   parseAbi,
+  encodeFunctionData,
   toFunctionSelector,
   zeroAddress,
   type Address,
@@ -20,14 +21,23 @@ import {
   executeDiamondUpgrade,
   prepareMigration,
   readOnChainFacets,
+  validateDiamondArtifact,
 } from "./executor.js";
+import {
+  storageSnapshot,
+  assertStorageCompatible,
+  assertStorageBaseline,
+  retainRetiredStorage,
+} from "./storage.js";
+import { preparedCall, verifyExecution } from "./governance.js";
 import { inspectFacetArtifact } from "./selectors.js";
-import { confirmChanges } from "./prompts.js";
+import { confirmChanges, displayChanges } from "./prompts.js";
 import type {
   DiamondConfig,
   DiamondDeployment,
   FacetArtifact,
   OperationOptions,
+  PreparedUpgrade,
   UpgradeRecord,
 } from "./types.js";
 
@@ -71,6 +81,8 @@ export async function deployDiamond(
   config: DiamondConfig,
   options: OperationOptions = {},
 ): Promise<DiamondOperationResult | undefined> {
+  if (options.prepareOnly)
+    throw new Error("Prepare is only available for an existing diamond");
   if (await deploymentExists(networkName, config.name)) {
     throw new Error(
       `Deployment already exists for ${config.name} on ${networkName}; use upgrade or a new deployment name`,
@@ -79,7 +91,10 @@ export async function deployDiamond(
   const client = await viem.getPublicClient();
   const [wallet] = await viem.getWalletClients();
   if (!wallet) throw new Error("No deployment wallet configured");
+  await validateDiamondArtifact(config.name);
   const local = await inspectConfiguredFacets(client, config);
+  const storage = await storageSnapshot(local.map((f) => f.contractName));
+  assertStorageBaseline(storage);
   const diff = await computeDiamondDiff(
     client,
     local,
@@ -88,16 +103,16 @@ export async function deployDiamond(
     config.replacements,
   );
   const migration = await prepareMigration(client, config.migration, local);
-  if (
-    !(await (options.confirm ?? confirmChanges)({
-      diff,
-      isUpgrade: false,
-      migration: migration.willExecute
-        ? config.migration?.facetName
-        : undefined,
-    }))
-  )
+  const plan = {
+    diff,
+    isUpgrade: false,
+    migration: migration.willExecute ? config.migration?.facetName : undefined,
+  };
+  if (options.dryRun) {
+    displayChanges(plan);
     return;
+  }
+  if (!(await (options.confirm ?? confirmChanges)(plan))) return;
   const facets = await deployFacets(client, wallet, local);
   const receipt = await deployDiamondContract(
     client,
@@ -107,6 +122,7 @@ export async function deployDiamond(
     wallet.account.address,
   );
   let deployment: DiamondDeployment = {
+    storage,
     version: 3,
     standard: "ERC-8153",
     chainId: await client.getChainId(),
@@ -162,6 +178,10 @@ export async function upgradeDiamond(
   config: DiamondConfig,
   options: OperationOptions = {},
 ): Promise<DiamondOperationResult | undefined> {
+  if (options.prepareOnly && options.dryRun)
+    throw new Error("Cannot prepare a dry run");
+  if (options.prepareOnly && !options.onPrepared)
+    throw new Error("Prepared upgrade requires an output sink");
   const client = await viem.getPublicClient();
   const [wallet] = await viem.getWalletClients();
   if (!wallet) throw new Error("No deployment wallet configured");
@@ -173,10 +193,20 @@ export async function upgradeDiamond(
     abi: ownerAbi,
     functionName: "owner",
   });
-  if (owner.toLowerCase() !== wallet.account.address.toLowerCase())
+  if (
+    !options.dryRun &&
+    !options.prepareOnly &&
+    owner.toLowerCase() !== wallet.account.address.toLowerCase()
+  )
     throw new Error("Deployment wallet is not the diamond owner");
   const onChain = await readOnChainFacets(client, existing.diamond);
   const local = await inspectConfiguredFacets(client, config);
+  const currentStorage = await storageSnapshot(
+    local.map((f) => f.contractName),
+  );
+  assertStorageBaseline(existing.storage);
+  const storage = retainRetiredStorage(existing.storage, currentStorage);
+  assertStorageCompatible(existing.storage, storage);
   const diff = await computeDiamondDiff(
     client,
     local,
@@ -191,20 +221,21 @@ export async function upgradeDiamond(
     existing.diamond,
     onChain,
   );
+  const plan = {
+    diff,
+    isUpgrade: true,
+    prepareOnly: options.prepareOnly,
+    migration: migration.willExecute ? config.migration?.facetName : undefined,
+  };
+  if (options.dryRun) {
+    displayChanges(plan);
+    return;
+  }
   if (!diff.hasChanges && !migration.willExecute) {
     console.log("No facet changes or pending migration.");
     return { diamondAddress: existing.diamond, deployment: existing };
   }
-  if (
-    !(await (options.confirm ?? confirmChanges)({
-      diff,
-      isUpgrade: true,
-      migration: migration.willExecute
-        ? config.migration?.facetName
-        : undefined,
-    }))
-  )
-    return;
+  if (!(await (options.confirm ?? confirmChanges)(plan))) return;
   const deployed = await deployFacets(client, wallet, [
     ...diff.adds,
     ...diff.replaces.map((r) => r.next),
@@ -227,6 +258,37 @@ export async function upgradeDiamond(
     migration.willExecute && config.migration
       ? facets[config.migration.facetName].address
       : zeroAddress;
+  if (options.prepareOnly) {
+    const proposed = {
+      ...existing,
+      storage,
+      facets,
+      functions: buildDeploymentFunctions(local),
+    };
+    const call = preparedCall(existing, proposed, {
+      added,
+      replaced,
+      removed,
+      delegate,
+      calldata: migration.calldata,
+    });
+    await client.simulateContract({
+      account: owner,
+      address: existing.diamond,
+      ...call,
+    });
+    await options.onPrepared!({
+      target: existing.diamond,
+      chainId: existing.chainId,
+      data: encodeFunctionData(call),
+      expected: existing,
+      proposed,
+    });
+    console.log(
+      "Upgrade calldata prepared and simulated. Routing and deployment record unchanged.",
+    );
+    return { diamondAddress: existing.diamond, deployment: existing };
+  }
   const receipt = await executeDiamondUpgrade(
     client,
     wallet,
@@ -248,6 +310,7 @@ export async function upgradeDiamond(
   };
   const deployment: DiamondDeployment = {
     ...existing,
+    storage,
     owner: await client.readContract({
       address: existing.diamond,
       abi: ownerAbi,
@@ -257,11 +320,11 @@ export async function upgradeDiamond(
     functions: buildDeploymentFunctions(local),
     upgradeHistory: [...existing.upgradeHistory, record],
   };
-  await saveDeployment(networkName, config.name, deployment);
   assertDeploymentMatchesChain(
     deployment,
     await readOnChainFacets(client, existing.diamond),
   );
+  await saveDeployment(networkName, config.name, deployment);
   console.log(`Upgrade complete: ${receipt.transactionHash}`);
   return { diamondAddress: existing.diamond, deployment };
 }
@@ -275,4 +338,56 @@ export async function deployOrUpgrade(
   return (await deploymentExists(networkName, config.name))
     ? upgradeDiamond(viem, networkName, config, options)
     : deployDiamond(viem, networkName, config, options);
+}
+
+/** Finalize only after governance actually executed this exact, successful upgrade transaction. */
+export async function finalizePreparedUpgrade(
+  viem: ViemConnection,
+  networkName: string,
+  name: string,
+  proposal: PreparedUpgrade,
+  hash: `0x${string}`,
+) {
+  const client = await viem.getPublicClient();
+  const existing = await loadDeployment(networkName, name);
+  if (
+    JSON.stringify(existing) !== JSON.stringify(proposal.expected) ||
+    proposal.chainId !== existing.chainId ||
+    proposal.chainId !== (await client.getChainId()) ||
+    proposal.proposed.chainId !== existing.chainId ||
+    proposal.proposed.diamond !== existing.diamond ||
+    proposal.target.toLowerCase() !== existing.diamond.toLowerCase()
+  )
+    throw new Error("Stale or wrong-chain proposal");
+  const receipt = await client.getTransactionReceipt({ hash });
+  const actions = verifyExecution(proposal, receipt);
+  assertStorageBaseline(existing.storage);
+  assertStorageBaseline(proposal.proposed.storage);
+  assertStorageCompatible(existing.storage, proposal.proposed.storage);
+  assertDeploymentMatchesChain(
+    proposal.proposed,
+    await readOnChainFacets(client, existing.diamond),
+  );
+  const deployment = {
+    ...proposal.proposed,
+    owner: await client.readContract({
+      address: existing.diamond,
+      abi: ownerAbi,
+      functionName: "owner",
+    }),
+    upgradeHistory: [
+      ...existing.upgradeHistory,
+      {
+        timestamp: new Date().toISOString(),
+        blockNumber: receipt.blockNumber.toString(),
+        transactionHash: hash,
+        added: actions.added,
+        replaced: actions.replaced,
+        removed: actions.removed,
+        migrationExecuted: actions.delegate !== zeroAddress,
+      },
+    ],
+  };
+  await saveDeployment(networkName, name, deployment);
+  return deployment;
 }

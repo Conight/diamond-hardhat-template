@@ -80,6 +80,23 @@ export async function deployFacets(
   return deployed;
 }
 
+/** Reject incompatible constructors before paying to deploy any facets. */
+export async function validateDiamondArtifact(diamondName: string) {
+  const artifact = await artifacts.readArtifact(diamondName);
+  const constructor = artifact.abi.find((item) => item.type === "constructor");
+  if (
+    !/^0x[0-9a-fA-F]+$/.test(artifact.bytecode) ||
+    constructor?.inputs.length !== 2 ||
+    constructor.inputs[0].type !== "address[]" ||
+    constructor.inputs[1].type !== "address"
+  ) {
+    throw new Error(
+      `${diamondName}: expected deployable diamond with constructor(address[], address)`,
+    );
+  }
+  return artifact;
+}
+
 export async function deployDiamondContract(
   publicClient: PublicClient,
   walletClient: DeploymentWallet,
@@ -87,7 +104,7 @@ export async function deployDiamondContract(
   facets: readonly Address[],
   owner: Address,
 ) {
-  const artifact = await artifacts.readArtifact(diamondName);
+  const artifact = await validateDiamondArtifact(diamondName);
   const hash = await walletClient.deployContract({
     abi: artifact.abi,
     bytecode: artifact.bytecode as Hex,

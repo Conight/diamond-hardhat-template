@@ -9,8 +9,8 @@
   "description": "Hardhat and Viem integration for ERC-8153 facet-based diamonds using Compose",
   "scripts": {
     "generate": "wagmi generate",
-    "prettier": "prettier --write --plugin=prettier-plugin-solidity \"contracts/customNFT/**/*.sol\" \"contracts/test/**/*.sol\" \"{scripts,tasks,config,test}/**/*.ts\" \"*.ts\" \"*.json\" README.md",
-    "lint": "prettier --check --plugin=prettier-plugin-solidity \"contracts/customNFT/**/*.sol\" \"contracts/test/**/*.sol\" \"{scripts,tasks,config,test}/**/*.ts\" \"*.ts\" \"*.json\" README.md",
+    "prettier": "prettier --write --plugin=prettier-plugin-solidity \"contracts/customNFT/**/*.sol\" \"contracts/test/**/*.sol\" \"contracts/governance/**/*.sol\" \"{scripts,tasks,config,test}/**/*.ts\" \"*.ts\" \"*.json\" README.md",
+    "lint": "prettier --check --plugin=prettier-plugin-solidity \"contracts/customNFT/**/*.sol\" \"contracts/test/**/*.sol\" \"contracts/governance/**/*.sol\" \"{scripts,tasks,config,test}/**/*.ts\" \"*.ts\" \"*.json\" README.md",
     "test": "hardhat test",
     "compile": "hardhat compile",
     "selectors": "hardhat selectors",

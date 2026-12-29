@@ -42,8 +42,8 @@ if (existsSync(deploymentsDir)) {
   for (const network of readdirSync(deploymentsDir, { withFileTypes: true })) {
     if (!network.isDirectory()) continue;
     const directory = join(deploymentsDir, network.name);
-    for (const file of readdirSync(directory).filter((f) =>
-      f.endsWith(".json"),
+    for (const file of readdirSync(directory).filter(
+      (f) => f.endsWith(".json") && !f.endsWith(".proposal.json"),
     )) {
       const data = JSON.parse(
         readFileSync(join(directory, file), "utf8"),

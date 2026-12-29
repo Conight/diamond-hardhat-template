@@ -3,6 +3,7 @@ export {
   upgradeDiamond,
   deployOrUpgrade,
   loadDeployment,
+  finalizePreparedUpgrade,
 } from "./diamond.js";
 export type {
   DiamondConfig,
@@ -15,6 +16,8 @@ export type {
   Selector,
   HashString,
   OperationOptions,
+  PreparedUpgrade,
+  StorageSnapshot,
 } from "./types.js";
 export { computeDiamondDiff } from "./diffing.js";
 export {

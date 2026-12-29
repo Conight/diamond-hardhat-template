@@ -40,6 +40,15 @@ The task executes each facet's `exportSelectors()` through a read-only `eth_call
 
 Use a persistent network for deployments you intend to upgrade. The in-process `hardhatMainnet` and `hardhatOp` networks are fresh on each command. If you restart a local node, remove its obsolete deployment record before deploying again.
 
+Preview either operation with `--plan`. Planning checks selectors, the constructor interface, routing, bytecode differences, and pending migrations without sending transactions or writing deployment records. It does not simulate application behavior or the full migration against the proposed facet set. Use `--yes` for an explicitly approved noninteractive execution. `--plan` and `--yes` are mutually exclusive.
+
+```bash
+pnpm hardhat customNFT --deploy --plan --network localhost
+pnpm hardhat customNFT --upgrade --plan --network localhost
+```
+
+Projects can register their own CLI tasks with `diamondTask` from `tasks/definition.ts` and `createDiamondTask` from `tasks/common.ts`; both helpers are independent of the example NFT.
+
 ## Facet-based upgrades
 
 ```bash
@@ -111,6 +120,35 @@ The orchestrator reads the **new facet's ID**, checks it against diamond storage
 
 Initial deployment and its migration are separate transactions. The diamond address is saved before migration execution, so a failed initial migration can be retried with `--upgrade`. The migration facet is mounted automatically, and its public `migrate` entry point is owner-protected.
 
+## Storage compatibility
+
+A fresh deployment saves a storage baseline from the compiler AST in its deployment record. The orchestrator checks it before confirmation or facet deployment, including for `--plan` and `--prepare`. An upgrade stops if the baseline is missing. For an existing deployment, verify the original build and its layout before recording a baseline. Never derive it from a candidate upgrade.
+
+The check covers the selected facets and their transitive Solidity imports. Root structs ending in `Storage` can append fields. Existing fields, nested structs, enums and recognized slot bindings must stay compatible. For the Compose pattern of assigning a constant to a local variable and then setting a returned pointer's `.slot`, the checker also compares layouts by slot across renamed facets. It recognizes literal 32-byte slots and hashes of string literals. Removing a facet retains its baseline because its state remains in the Diamond.
+
+This check is conservative. Review arbitrary assembly, indirect storage aliases, user-defined value types and ordinary state variables separately. The baseline does not prove that a migration preserves application invariants.
+
+## Governed upgrades
+
+When a multisig or timelock owns the Diamond, a deployment wallet can prepare an upgrade without holding the owner's signing authority.
+
+```sh
+pnpm exec hardhat customNFT --upgrade --plan --network localhost
+pnpm exec hardhat customNFT --upgrade --prepare --network localhost
+```
+
+1. Review the plan. Preparation deploys changed facets, simulates the final call as the current owner and writes `deployment/localhost/CustomNFTDiamond.proposal.json`. The current routing and deployment record stay unchanged.
+2. Review the proposal's chain ID, target, calldata and expected changes. Submit its `target` and `data` through the owner contract with zero value. Keep the proposal file intact. Each execution transaction should contain just one upgrade for this Diamond.
+3. After execution, use the transaction hash of the **execution**, not an approval or queue transaction.
+
+```sh
+pnpm exec hardhat customNFT --finalize 0xEXECUTED_TRANSACTION_HASH --network localhost
+```
+
+Finalization checks the chain, target and previous deployment record. It reconstructs the facet changes and migration from the Diamond's events, checks the metadata tag against the calldata and both records, and verifies live routing before saving. The CLI then archives the proposal under the network's `proposals/` directory. Wagmi ignores pending and archived proposals. An existing pending proposal blocks another preparation. If it is abandoned, cancel any outstanding governance operation and move the file aside before preparing again.
+
+The library exports `PreparedUpgrade` and `finalizePreparedUpgrade` for scripted workflows. The optional [TimelockCouncil](contracts/governance/TimelockCouncil.sol) accepts 2–9 distinct members, requires at least two approvals, and supports a delay of one hour to 30 days. Members approve the same target, value, calldata and salt. The delay starts at the threshold. Any member can veto a pending operation. Anyone can execute it once ready. Reconfiguration goes through the same delayed process and invalidates earlier operations. The example council has local integration tests and has not been independently audited.
+
 ## Selectors and frontend ABI
 
 ```bash
@@ -125,11 +163,12 @@ The selector index is rebuilt from actual facet exports using a simulated local 
 
 Wagmi uses each deployment record's chain ID, current facet list, and exported selectors. It excludes discovery functions and unexported helpers, includes the new events, and preserves tuple overloads. Multiple chains contribute to the generated combined ABI; callers should use functions supported by their target deployment.
 
-Deployment records use version **3** with `standard: "ERC-8153"`, chain ID, active facets, exported functions, transaction details, and upgrade history. Earlier formats and ERC-8109 deployments are not supported. Old development snapshots have been removed.
+Deployment records use version **3** with `standard: "ERC-8153"`, chain ID, active facets, exported functions, storage baseline, transaction details, and upgrade history. Earlier formats and ERC-8109 deployments are not supported. Old development snapshots have been removed.
 
 ## Project layout
 
 - `contracts/lib/`: unchanged upstream Compose sources and provenance.
+- `contracts/governance/`: optional project-owned multisig timelock.
 - `contracts/customNFT/`: the custom diamond, mint facet, and example migration.
 - `contracts/test/`, `test/`: EVM integration fixtures and tests.
 - `config/`: facet and migration configuration.
@@ -137,7 +176,7 @@ Deployment records use version **3** with `standard: "ERC-8153"`, chain ID, acti
 - `tasks/`: Hardhat deploy/upgrade and selector-index tasks.
 - `deployment/`: generated per-network deployment records.
 
-`pnpm prettier` formats project-owned code; vendored Compose files retain upstream formatting. `pnpm test` covers deployment, NFT operations, facet replacement/addition/removal, state preservation, authorization, selector conflicts, migration versions, rollback, and ABI generation.
+`pnpm prettier` formats project-owned code; vendored Compose files retain upstream formatting. `pnpm test` covers deployment, NFT operations, facet replacement/addition/removal, state preservation, authorization, selector conflicts, migration versions, rollback, storage checks, governed upgrades, and ABI generation.
 
 ## License
 

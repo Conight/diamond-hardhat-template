@@ -113,3 +113,26 @@ contract RevertingMigrationFacet {
         return bytes.concat(this.migrate.selector, this.migrationId.selector, this.isMigrationCompleted.selector);
     }
 }
+
+/// Same storage position as CustomNFTFacet, with an incompatible first field.
+contract IncompatibleSupplyFacet {
+    bytes32 constant POSITION = keccak256("conight.customNFT.storage");
+    struct RenamedStorage {
+        address totalSupply;
+    }
+
+    function store() internal pure returns (RenamedStorage storage s) {
+        bytes32 position = POSITION;
+        assembly {
+            s.slot := position
+        }
+    }
+
+    function supplyAddress() external view returns (address) {
+        return store().totalSupply;
+    }
+
+    function exportSelectors() external pure returns (bytes memory) {
+        return bytes.concat(this.supplyAddress.selector);
+    }
+}
